@@ -362,7 +362,7 @@ function maybeInitFaceAI() {
 }
 function trackFace(now) {
   if (!face.ready || face.busy) return;
-  const gap = perf.tier > 0 ? 240 : 110;
+  const gap = perf.tier > 0 ? 320 : 200;
   if (now - face.lastRun < gap) return;
   if (!video.videoWidth) return;
   face.lastRun = now; face.busy = true;
@@ -445,6 +445,7 @@ function teardownAudio() {
 let stream = null, track = null, renderer = null, rafId = 0;
 const info = { w: 0, h: 0, fps: 30, maxW: 0, maxH: 0, maxFps: 0, label: '', zoom: null, torch: false, caps: null, outW: 0, outH: 0 };
 const perf = { tier: 0, samples: [], last: 0, startedAt: 0 };
+let lastFrameT = 0;
 
 const PRESETS = {
   '720':  { w: 1280, h: 720,  fps: 30, cap: 720 },
@@ -495,6 +496,7 @@ async function openCamera() {
     return false;
   }
   stream = s; track = s.getVideoTracks()[0];
+  track.addEventListener('ended', () => recoverCamera('track ended'));
   const caps = (track.getCapabilities && track.getCapabilities()) || {};
   info.caps = caps;
   info.maxW = caps.width ? caps.width.max : 0;
@@ -559,9 +561,9 @@ function loop(t) {
     info.w = video.videoWidth; info.h = video.videoHeight;
     applyOutputSize();
   }
-  analyzeScene(now);
   if (state.faceAI && face.ready) trackFace(now);
   renderer.render(video, info.w, info.h, params(), info.outW, info.outH);
+  lastFrameT = now;
   if (face.box) checkFaceDistance();
   watchPerf(now);
 }
@@ -668,6 +670,29 @@ function updateZoomRow() {
     b.classList.toggle('hidden', z > info.zoom.max + 0.01 || z < info.zoom.min - 0.01);
   });
 }
+
+/* ------------------------------------------------------------------ stall watchdog */
+let lastRecovery = 0;
+let recoverCount = 0;
+function recoverCamera(reason) {
+  const now = Date.now();
+  if (now - lastRecovery < 8000) return;
+  lastRecovery = now;
+  recoverCount++;
+  console.warn('camera recovery:', reason, recoverCount);
+  if (recoverCount >= 2 && state.faceAI) {
+    state.faceAI = false; persist(); syncUI();
+    face.box = null;
+    toast('قفلت تتبع الوجه عشان الكاميرا تفضل مستقرة — تقدر ترجعه من الإعدادات', 3200);
+  } else {
+    toast('لحظة… بصلّح الكاميرا', 2000);
+  }
+  openCamera().catch(() => {});
+}
+setInterval(() => {
+  if (!stream || rec || document.visibilityState !== 'visible') return;
+  if (performance.now() - lastFrameT > 3000) recoverCamera('stalled preview');
+}, 1200);
 
 /* ------------------------------------------------------------------ recording */
 let rec = null, chunks = [], capStream = null, recStart = 0, recTimer = 0, wakeLock = null, lastResult = null;
@@ -784,12 +809,10 @@ async function capturePhoto() {
   if (window.ImageCapture && track) {
     try {
       if (!imageCapture) imageCapture = new ImageCapture(track);
-      const caps = await imageCapture.getPhotoCapabilities().catch(() => null);
-      if (caps && caps.imageWidth && caps.imageWidth.max) {
-        await imageCapture.setOptions({ imageWidth: caps.imageWidth.max, imageHeight: caps.imageHeight.max, redEyeReduction: 'never' });
-        info.stillMax = caps.imageWidth.max + 'x' + caps.imageHeight.max;
-      }
-      const blob = await imageCapture.takePhoto();
+      const blob = await Promise.race([
+        imageCapture.takePhoto(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000)),
+      ]);
       bmp = await createImageBitmap(blob);
     } catch (e) { bmp = null; }
   }
