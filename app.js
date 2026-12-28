@@ -3,53 +3,39 @@
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const vibrate = (ms) => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
 
 /* ------------------------------------------------------------------ state */
+const LOOKS = [
+  { style: 0, sm: 0.0, de: 0.0 },   // أصلي  — مفيش أي معالجة
+  { style: 1, sm: 0.75, de: 1.0 },  // طبيعي — لمسة خفيفة، ألوان حقيقية
+  { style: 2, sm: 1.0, de: 1.0 },   // سينمائي — تباين فيلمي، ظلال باردة وهايلايت دافي
+  { style: 3, sm: 0.85, de: 1.5 },  // ناصع — تباين وتشبع عالي ووضوح قوي
+];
 const DEFAULTS = {
-  facing: 'user',
-  mode: 'video',
-  look: 1,
-  quality: 'auto',
-  smooth: 0.55,
-  detail: 0.45,
-  frontFix: true,
-  mirror: true,
-  audioEnhance: true,
-  grid: false,
-  faceAI: true,
+  facing: 'user', mode: 'video', look: 2, quality: 'max',
+  smooth: 0.55, detail: 0.45,
+  frontFix: true, mirror: true, audioEnhance: true, grid: false, faceAI: true,
 };
 const state = { ...DEFAULTS };
 try {
-  const saved = JSON.parse(localStorage.getItem('saadcam.v1') || '{}');
+  const saved = JSON.parse(localStorage.getItem('saadcam.v3') || '{}');
   Object.assign(state, saved);
 } catch (e) {}
-const persist = () => { try { localStorage.setItem('saadcam.v1', JSON.stringify(state)); } catch (e) {} };
+const persist = () => { try { localStorage.setItem('saadcam.v3', JSON.stringify(state)); } catch (e) {} };
 
 /* ------------------------------------------------------------------ dom */
-const video = $('src');
-const canvas = $('view');
-const badge = $('badge');
-const gridEl = $('grid');
-const hintEl = $('hint');
-const toastEl = $('toast');
-const recHud = $('recHud');
-const recTime = $('recTime');
-const micLevel = $('miclevel');
-const btnRec = $('btnRec');
-const btnMode = $('btnMode');
-const btnFlip = $('btnFlip');
-const btnTorch = $('btnTorch');
-const btnSettings = $('btnSettings');
-const sheet = $('sheet');
-const resultEl = $('result');
-const resMedia = $('resMedia');
-const resInfo = $('resInfo');
-const thumbImg = $('thumbImg');
-const zoomRow = $('zoomRow');
+const video = $('src'), canvas = $('view');
+const badge = $('badge'), gridEl = $('grid'), hintEl = $('hint'), toastEl = $('toast');
+const recHud = $('recHud'), recTime = $('recTime'), micLevel = $('miclevel');
+const btnRec = $('btnRec'), btnFlip = $('btnFlip'), btnTorch = $('btnTorch'), btnGrid = $('btnGrid');
+const btnSettings = $('btnSettings'), sheet = $('sheet');
+const resultEl = $('result'), resMedia = $('resMedia'), resInfo = $('resInfo');
+const thumbImg = $('thumbImg'), zoomRow = $('zoomRow'), focusRing = $('focusRing');
 
-/* ------------------------------------------------------------------ tiny ui helpers */
+/* ------------------------------------------------------------------ ui helpers */
 let toastT = 0;
-function toast(msg, ms = 2200) {
+function toast(msg, ms = 2400) {
   toastEl.textContent = msg;
   toastEl.classList.remove('hidden');
   clearTimeout(toastT);
@@ -66,7 +52,7 @@ function hint(msg, ms = 2400) {
   hintT = setTimeout(() => hintEl.classList.add('hidden'), ms);
 }
 
-/* ------------------------------------------------------------------ renderer */
+/* ------------------------------------------------------------------ shaders */
 const VERT = `#version 300 es
 in vec2 aPos;
 out vec2 vUV;
@@ -87,10 +73,14 @@ uniform vec2  uEyeR;
 uniform vec2  uMouth;
 uniform float uSmooth;
 uniform float uDetail;
-uniform float uGrade;
+uniform float uStyle;
 uniform float uDistort;
 uniform float uCrop;
 uniform float uMirror;
+uniform float uLow;
+uniform float uPhoto;
+uniform float uLift;
+uniform float uHiCut;
 
 const vec3 LW = vec3(0.299,0.587,0.114);
 
@@ -111,12 +101,13 @@ vec3 epf(vec2 uv, vec3 c0, float rad, float k){
   for (int i=0;i<8;i++){
     float a = float(i) * 0.7853982;
     vec2 dir = vec2(cos(a), sin(a));
-    for (int s=1;s<=2;s++){
-      vec3 sc = texture(uTex, uv + dir * uTexel * rad * float(s)).rgb;
-      float dl = abs(dot(sc, LW) - l0);
-      float w = exp(-dl * k) * (s == 1 ? 1.0 : 0.7);
-      acc += sc * w;
-      wsum += w;
+    vec3 sc = texture(uTex, uv + dir * uTexel * rad).rgb;
+    float w = exp(-abs(dot(sc, LW) - l0) * k);
+    acc += sc * w; wsum += w;
+    if (uLow < 0.5) {
+      vec3 s2 = texture(uTex, uv + dir * uTexel * rad * 2.0).rgb;
+      float w2 = exp(-abs(dot(s2, LW) - l0) * k) * 0.7;
+      acc += s2 * w2; wsum += w2;
     }
   }
   return acc / wsum;
@@ -149,13 +140,19 @@ void main(){
 
   float sm = skinMask(c) * fm * uSmooth;
   vec3 wide = epf(uv, c, 1.7, 55.0);
-  vec3 fine = epf(uv, c, 0.85, 16.0);
-
-  vec3 col = mix(c, wide, sm);
-  vec3 hp = c - fine;
+  vec3 col;
+  vec3 hp;
+  if (uLow > 0.5) {
+    col = mix(c, wide, sm);
+    hp = c - wide;
+  } else {
+    vec3 fine = epf(uv, c, 0.85, 16.0);
+    col = mix(c, wide, sm);
+    hp = c - fine;
+  }
   col += hp * uDetail * 0.85 * (1.0 - 0.55 * sm);
 
-  if (uHasFace > 0.5) {
+  if (uHasFace > 0.5 && uLow < 0.5) {
     float e = 1.0 - smoothstep(0.0, 0.05, length(uv - uEyeL));
     e += 1.0 - smoothstep(0.0, 0.05, length(uv - uEyeR));
     e += 0.7 * (1.0 - smoothstep(0.0, 0.04, length(uv - uMouth)));
@@ -163,17 +160,51 @@ void main(){
   }
 
   col = clamp(col, 0.0, 1.0);
-  float g = uGrade;
-  if (g > 0.001) {
-    float skin2 = skinMask(col);
-    col = mix(col, smoothstep(0.0, 1.0, col), 0.26 * g);
-    float l = dot(col, LW);
-    col = mix(vec3(l), col, 1.0 + 0.11 * g);
-    col += vec3(0.006, 0.002, -0.003) * g * (0.45 + 0.55 * l);
-    col = mix(col, col * 0.97 + 0.022, 0.24 * g * (1.0 - l));
-    col = mix(col, mix(col, vec3(dot(col, LW)), 0.22), skin2 * 0.6 * g);
+
+  if (uPhoto > 0.5) {
+    vec3 big = epf(uv, c, 5.5, 22.0);
+    col += (col - big) * 0.32;
+    vec3 tiny = epf(uv, c, 0.7, 18.0);
+    col += (c - tiny) * 0.30;
+    float lh = dot(col, LW);
+    col = col / (1.0 + max(0.0, lh - 0.78) * 1.9);
     col = clamp(col, 0.0, 1.0);
   }
+
+  if (uLift > 0.001 || uHiCut > 0.001) {
+    float lb = dot(col, LW);
+    col += uLift * (1.0 - col) * (1.0 - smoothstep(0.0, 0.62, lb));
+    float lc = dot(col, LW);
+    col = col / (1.0 + max(0.0, lc - 0.80) * uHiCut);
+    col = clamp(col, 0.0, 1.0);
+  }
+
+  float l0 = dot(col, LW);
+
+  if (uStyle > 0.5 && uStyle < 1.5) {
+    col = mix(col, smoothstep(0.015, 0.985, col), 0.12);
+    col = mix(vec3(l0), col, 1.05);
+    col = mix(col, col * 0.985 + 0.012, 0.14 * (1.0 - l0));
+  } else if (uStyle > 1.5 && uStyle < 2.5) {
+    col = mix(col, smoothstep(0.0, 1.0, col), 0.30);
+    float l = dot(col, LW);
+    col += vec3(-0.014, 0.003, 0.020) * (1.0 - smoothstep(0.0, 0.55, l));
+    col += vec3( 0.024, 0.009, -0.016) * smoothstep(0.30, 1.0, l);
+    float l2 = dot(col, LW);
+    col = mix(vec3(l2), col, 0.95);
+    col = mix(col, col * 0.94 + 0.018, 0.30 * (1.0 - l2));
+    vec2 dv = (vUV - 0.5) * 1.15;
+    col *= 1.0 - 0.26 * smoothstep(0.32, 0.95, length(dv));
+  } else if (uStyle > 2.5) {
+    col = mix(col, smoothstep(-0.04, 1.04, col), 0.40);
+    float l = dot(col, LW);
+    col = mix(vec3(l), col, 1.28);
+    col = mix(col, col * col * (3.0 - 2.0 * col), 0.12);
+    float sk = skinMask(col);
+    col = mix(col, mix(col, vec3(dot(col, LW)), 0.26), sk * 0.7);
+    col = col * 1.02;
+  }
+  col = clamp(col, 0.0, 1.0);
 
   fragColor = vec4(col, 1.0);
 }`;
@@ -183,7 +214,7 @@ class Renderer {
     this.canvas = canvasEl;
     const gl = canvasEl.getContext('webgl2', {
       alpha: false, antialias: false, depth: false, stencil: false,
-      preserveDrawingBuffer: true, powerPreference: 'high-performance',
+      preserveDrawingBuffer: false, powerPreference: 'high-performance',
     });
     if (!gl) throw new Error('no-webgl2');
     this.gl = gl;
@@ -203,11 +234,10 @@ class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     this.u = {};
     for (const n of ['uTexel','uFaceC','uFaceR','uHasFace','uEyeL','uEyeR','uMouth',
-                     'uSmooth','uDetail','uGrade','uDistort','uCrop','uMirror','uTex']) {
+                     'uSmooth','uDetail','uStyle','uDistort','uCrop','uMirror','uLow','uPhoto','uLift','uHiCut','uTex']) {
       this.u[n] = gl.getUniformLocation(this.prog, n);
     }
     gl.uniform1i(this.u.uTex, 0);
-    gl.viewport(0, 0, canvasEl.width, canvasEl.height);
   }
   _shader(type, src) {
     const gl = this.gl, s = gl.createShader(type);
@@ -223,20 +253,16 @@ class Renderer {
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
     return p;
   }
-  resize(w, h) {
-    if (this.canvas.width !== w || this.canvas.height !== h) {
-      this.canvas.width = w; this.canvas.height = h;
-    }
-    this.gl.viewport(0, 0, w, h);
-  }
-  render(source, w, h, P) {
+  render(source, srcW, srcH, P, outW, outH) {
     const gl = this.gl;
-    this.resize(w, h);
+    const w = outW || srcW, h = outH || srcH;
+    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+    gl.viewport(0, 0, w, h);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     gl.useProgram(this.prog);
-    gl.uniform2f(this.u.uTexel, 1 / w, 1 / h);
+    gl.uniform2f(this.u.uTexel, 1 / srcW, 1 / srcH);
     gl.uniform2f(this.u.uFaceC, P.face.cx, P.face.cy);
     gl.uniform2f(this.u.uFaceR, Math.max(P.face.rx, 1e-4), Math.max(P.face.ry, 1e-4));
     gl.uniform1f(this.u.uHasFace, P.face.on ? 1 : 0);
@@ -245,31 +271,68 @@ class Renderer {
     gl.uniform2f(this.u.uMouth, P.face.mouth[0], P.face.mouth[1]);
     gl.uniform1f(this.u.uSmooth, P.smooth);
     gl.uniform1f(this.u.uDetail, P.detail);
-    gl.uniform1f(this.u.uGrade, P.grade);
+    gl.uniform1f(this.u.uStyle, P.style);
     gl.uniform1f(this.u.uDistort, P.distort);
     gl.uniform1f(this.u.uCrop, P.crop);
     gl.uniform1f(this.u.uMirror, P.mirror ? 1 : 0);
+    gl.uniform1f(this.u.uLow, P.low ? 1 : 0);
+    gl.uniform1f(this.u.uPhoto, P.photo ? 1 : 0);
+    gl.uniform1f(this.u.uLift, P.lift);
+    gl.uniform1f(this.u.uHiCut, P.hiCut);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 }
 
-/* ------------------------------------------------------------------ face tracker */
-const face = {
-  ready: false, failed: false, landmarker: null,
-  box: null,          // {cx,cy,rx,ry,eyeL,eyeR,mouth,w,h}
-  lastRun: 0, busy: false, lastDetectMs: 0,
-};
-const faceCanvas = document.createElement('canvas');
-faceCanvas.width = 180; faceCanvas.height = 320;
-const faceCtx = faceCanvas.getContext('2d', { willReadFrequently: false });
+/* ------------------------------------------------------------------ auto scene analysis */
+const auto = { luma: 0.5, contrast: 0.2, noise: 0.03, skin: 0, ready: false, last: 0 };
+const autoCanvas = document.createElement('canvas');
+autoCanvas.width = 96; autoCanvas.height = 54;
+const autoCtx = autoCanvas.getContext('2d', { willReadFrequently: true });
 
-function fitFaceCanvas(vw, vh) {
-  const s = Math.min(320 / vw, 320 / vh);
-  const w = Math.max(64, Math.round(vw * s));
-  const h = Math.max(64, Math.round(vh * s));
-  if (faceCanvas.width !== w || faceCanvas.height !== h) { faceCanvas.width = w; faceCanvas.height = h; }
+function analyzeScene(now) {
+  if (now - auto.last < 400 || !video.videoWidth) return;
+  auto.last = now;
+  try {
+    autoCtx.drawImage(video, 0, 0, autoCanvas.width, autoCanvas.height);
+    const d = autoCtx.getImageData(0, 0, autoCanvas.width, autoCanvas.height).data;
+    const W = autoCanvas.width, H = autoCanvas.height;
+    let sum = 0, sum2 = 0, hf = 0, n = 0, skin = 0;
+    const lum = new Float32Array(W * H);
+    for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const y = 0.299 * r + 0.587 * g + 0.114 * b;
+      lum[j] = y; sum += y; sum2 += y * y; n++;
+      const cb = -0.168736 * r - 0.331264 * g + 0.5 * b + 128;
+      const cr = 0.5 * r - 0.418688 * g - 0.081312 * b + 128;
+      if (cb > 77 && cb < 127 && cr > 133 && cr < 173 && r > 60) skin++;
+    }
+    const mean = sum / n;
+    const varr = Math.max(0, sum2 / n - mean * mean);
+    for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        hf += Math.abs(4 * lum[i] - lum[i - 1] - lum[i + 1] - lum[i - W] - lum[i + W]);
+      }
+    }
+    auto.luma = mean / 255;
+    auto.contrast = Math.sqrt(varr) / 255;
+    auto.noise = Math.min(1, (hf / ((W - 2) * (H - 2))) / 90);
+    auto.skin = skin / n;
+    auto.ready = true;
+  } catch (e) {}
 }
 
+/* ------------------------------------------------------------------ face tracker */
+const face = { ready: false, failed: false, landmarker: null, box: null, lastRun: 0, busy: false };
+const faceCanvas = document.createElement('canvas');
+faceCanvas.width = 180; faceCanvas.height = 320;
+const faceCtx = faceCanvas.getContext('2d');
+function fitFaceCanvas(vw, vh) {
+  const s = Math.min(320 / vw, 320 / vh);
+  const w = Math.max(64, Math.round(vw * s)), h = Math.max(64, Math.round(vh * s));
+  if (faceCanvas.width !== w || faceCanvas.height !== h) { faceCanvas.width = w; faceCanvas.height = h; }
+}
+let faceDeferred = false;
 async function initFaceAI() {
   if (face.ready || face.failed || !state.faceAI) return;
   try {
@@ -287,36 +350,27 @@ async function initFaceAI() {
       } catch (e) { /* next */ }
     }
     if (!lm) throw new Error('landmarker failed');
-    face.landmarker = lm;
-    face.ready = true;
-  } catch (e) {
-    face.failed = true;
-    console.warn('face AI unavailable:', e && e.message);
-  }
+    face.landmarker = lm; face.ready = true;
+  } catch (e) { face.failed = true; console.warn('face AI unavailable:', e && e.message); }
 }
-
-let faceDeferred = false;
 function maybeInitFaceAI() {
   if (!state.faceAI || face.ready || face.failed) return;
   const c = navigator.connection || {};
   if (c.saveData) return;
-  if (c.type === 'cellular') { faceDeferred = true; return; }   // don't pull 18MB on mobile data
+  if (c.type === 'cellular') { faceDeferred = true; return; }
   setTimeout(() => initFaceAI(), 1200);
 }
-
 function trackFace(now) {
   if (!face.ready || face.busy) return;
-  if (now - face.lastRun < 90) return;             // ~11 fps
+  const gap = perf.tier > 0 ? 240 : 110;
+  if (now - face.lastRun < gap) return;
   if (!video.videoWidth) return;
-  face.lastRun = now;
-  face.busy = true;
+  face.lastRun = now; face.busy = true;
   try {
     const vw = video.videoWidth, vh = video.videoHeight;
     fitFaceCanvas(vw, vh);
     faceCtx.drawImage(video, 0, 0, faceCanvas.width, faceCanvas.height);
-    const t0 = performance.now();
     const res = face.landmarker.detectForVideo(faceCanvas, now);
-    face.lastDetectMs = performance.now() - t0;
     const pts = res && res.faceLandmarks && res.faceLandmarks[0];
     if (!pts || !pts.length) { face.box = null; }
     else {
@@ -334,17 +388,12 @@ function trackFace(now) {
       const mouth = at(13) && at(14) ? [(at(13)[0] + at(14)[0]) / 2, (at(13)[1] + at(14)[1]) / 2] : [cx, cy + ry * 0.5];
       face.box = { cx, cy, rx, ry, eyeL, eyeR, mouth, w: maxx - minx, h: maxy - miny };
     }
-  } catch (e) {
-    face.failed = true;
-  } finally {
-    face.busy = false;
-  }
+  } catch (e) { face.failed = true; }
+  finally { face.busy = false; }
 }
 
 /* ------------------------------------------------------------------ audio */
 let audioCtx = null, audioDest = null, gateNode = null, analyser = null, micRaf = 0;
-const audioState = { level: 0 };
-
 async function buildAudio(stream) {
   teardownAudio();
   if (!stream.getAudioTracks().length) { audioDest = null; return; }
@@ -352,7 +401,6 @@ async function buildAudio(stream) {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
     if (audioCtx.state === 'suspended') { try { await audioCtx.resume(); } catch (e) {} }
     const srcNode = audioCtx.createMediaStreamSource(new MediaStream([stream.getAudioTracks()[0]]));
-
     const hp = audioCtx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 88; hp.Q.value = 0.7;
     const shelf = audioCtx.createBiquadFilter(); shelf.type = 'lowshelf'; shelf.frequency.value = 190; shelf.gain.value = -1.5;
     const pres = audioCtx.createBiquadFilter(); pres.type = 'peaking'; pres.frequency.value = 3100; pres.Q.value = 1.0; pres.gain.value = 3.0;
@@ -362,21 +410,14 @@ async function buildAudio(stream) {
     gateNode = audioCtx.createGain(); gateNode.gain.value = 1;
     const lim = audioCtx.createDynamicsCompressor();
     lim.threshold.value = -2; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.001; lim.release.value = 0.05;
-
-    analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 1024;
+    analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024;
     audioDest = audioCtx.createMediaStreamDestination();
-
     srcNode.connect(analyser);
     if (state.audioEnhance) {
       srcNode.connect(hp); hp.connect(shelf); shelf.connect(pres); pres.connect(air);
       air.connect(comp); comp.connect(gateNode);
-    } else {
-      srcNode.connect(gateNode);
-    }
-    gateNode.connect(lim);
-    lim.connect(audioDest);
-
+    } else { srcNode.connect(gateNode); }
+    gateNode.connect(lim); lim.connect(audioDest);
     const buf = new Float32Array(analyser.fftSize);
     const tick = () => {
       if (!analyser) return;
@@ -384,7 +425,6 @@ async function buildAudio(stream) {
       let sum = 0;
       for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
       const rms = Math.sqrt(sum / buf.length);
-      audioState.level = rms;
       const db = 20 * Math.log10(rms + 1e-8);
       const target = db < -55 ? 0.12 : (db < -45 ? 0.45 : 1);
       if (gateNode) gateNode.gain.setTargetAtTime(target, audioCtx.currentTime, 0.06);
@@ -392,10 +432,7 @@ async function buildAudio(stream) {
       micRaf = requestAnimationFrame(tick);
     };
     micRaf = requestAnimationFrame(tick);
-  } catch (e) {
-    console.warn('audio chain failed', e);
-    audioDest = null;
-  }
+  } catch (e) { console.warn('audio chain failed', e); audioDest = null; }
 }
 function teardownAudio() {
   if (micRaf) cancelAnimationFrame(micRaf), micRaf = 0;
@@ -406,29 +443,42 @@ function teardownAudio() {
 
 /* ------------------------------------------------------------------ camera */
 let stream = null, track = null, renderer = null, rafId = 0;
-const info = { w: 0, h: 0, fps: 30, maxW: 0, maxH: 0, maxFps: 0, label: '', zoom: null, torch: false, caps: null };
+const info = { w: 0, h: 0, fps: 30, maxW: 0, maxH: 0, maxFps: 0, label: '', zoom: null, torch: false, caps: null, outW: 0, outH: 0 };
+const perf = { tier: 0, samples: [], last: 0, startedAt: 0 };
 
-const PRESETS = { auto: { w: 3840, h: 2160, fps: 30 }, 1080: { w: 1920, h: 1080, fps: 60 }, 720: { w: 1280, h: 720, fps: 30 } };
+const PRESETS = {
+  '720':  { w: 1280, h: 720,  fps: 30, cap: 720 },
+  '1080': { w: 1920, h: 1080, fps: 30, cap: 1080 },
+  'max':  { w: 3840, h: 2160, fps: 30, cap: 1440 },
+};
 
 function showBlocker(title, msg) {
-  $('blockTitle').textContent = title;
-  $('blockMsg').textContent = msg;
+  $('blockTitle').textContent = title; $('blockMsg').textContent = msg;
   $('blocker').classList.remove('hidden');
 }
-function hideBlocker() { $('blocker').classList.add('hidden'); }
+const hideBlocker = () => $('blocker').classList.add('hidden');
+
+function targetSize(vw, vh) {
+  const p = PRESETS[state.quality] || PRESETS['1080'];
+  let cap = p.cap;
+  if (perf.tier >= 2) cap = Math.min(cap, 720);
+  const long = Math.max(vw, vh), short = Math.min(vw, vh);
+  if (long <= cap) return [vw, vh];
+  const s = cap / long;
+  return [Math.round((vw * s) / 2) * 2, Math.round((vh * s) / 2) * 2];
+}
 
 async function openCamera() {
   hideBlocker();
   stopRecIfAny();
   teardownStream();
-  const preset = PRESETS[state.quality] || PRESETS.auto;
+  const preset = PRESETS[state.quality] || PRESETS['1080'];
   const videoC = {
     facingMode: state.facing === 'user' ? { ideal: 'user' } : { ideal: 'environment' },
     width: { ideal: preset.w }, height: { ideal: preset.h }, frameRate: { ideal: preset.fps },
   };
   const audioOn = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
   const audioOff = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-
   let s = null, lastErr = null;
   for (const audio of [state.audioEnhance ? audioOn : audioOff, false]) {
     try { s = await navigator.mediaDevices.getUserMedia({ video: videoC, audio }); break; }
@@ -438,35 +488,23 @@ async function openCamera() {
     const n = lastErr && lastErr.name;
     if (n === 'NotAllowedError' || n === 'SecurityError') {
       showBlocker('محتاج إذن الكاميرا', 'اضغط على أيقونة القفل اللي جنب العنوان في كروم ← أذونات الموقع ← اسمح بالكاميرا والمايك، وبعدين اضغط «جرّب تاني».');
-    } else if (n === 'NotFoundError') {
-      showBlocker('الكاميرا مش مفتوحة', 'ممكن تكون مقفولة لتطبيق تاني شغال، أو الإذن مرفوض. اضغط على القفل اللي جنب العنوان في كروم ← أذونات الموقع ← اسمح بالكاميرا، واقفل أي تطبيق تاني شغال بالكاميرا، وبعدين «جرّب تاني».');
     } else {
-      showBlocker('الكاميرا مش راضية تفتح', 'اقفل أي تطبيق تاني شغال بالكاميرا، وبعدين اضغط «جرّب تاني». (' + (n || 'خطأ') + ')');
+      showBlocker('الكاميرا مش مفتوحة', 'ممكن تكون مقفولة لتطبيق تاني شغال، أو الإذن مرفوض. اضغط على القفل اللي جنب العنوان في كروم ← أذونات الموقع ← اسمح بالكاميرا، واقفل أي تطبيق تاني شغال بالكاميرا، وبعدين «جرّب تاني».');
     }
     return false;
   }
-
-  stream = s;
-  track = s.getVideoTracks()[0];
+  stream = s; track = s.getVideoTracks()[0];
   const caps = (track.getCapabilities && track.getCapabilities()) || {};
   info.caps = caps;
   info.maxW = caps.width ? caps.width.max : 0;
   info.maxH = caps.height ? caps.height.max : 0;
   info.maxFps = caps.frameRate ? Math.round(caps.frameRate.max) : 0;
   info.zoom = caps.zoom || null;
-  info.torch = !!(caps.torch);
+  info.torch = !!caps.torch;
+  info.torchOn = false;
 
-  // ask for the biggest thing this device will give us
-  try {
-    if (caps.width && caps.height) {
-      const tw = Math.min(caps.width.max, preset.w);
-      const th = Math.min(caps.height.max, preset.h);
-      await track.applyConstraints({ width: { ideal: tw }, height: { ideal: th } });
-    }
-  } catch (e) {}
-  try {
-    if (caps.frameRate) await track.applyConstraints({ frameRate: { ideal: Math.min(caps.frameRate.max, preset.fps) } });
-  } catch (e) {}
+  try { await track.applyConstraints({ width: { ideal: preset.w }, height: { ideal: preset.h } }); } catch (e) {}
+  try { await track.applyConstraints({ frameRate: { ideal: preset.fps } }); } catch (e) {}
   for (const adv of [{ focusMode: 'continuous' }, { exposureMode: 'continuous' }, { whiteBalanceMode: 'continuous' }]) {
     try { await track.applyConstraints({ advanced: [adv] }); } catch (e) {}
   }
@@ -484,48 +522,70 @@ async function openCamera() {
   info.h = video.videoHeight || st.height || 0;
   info.fps = Math.round(st.frameRate || 30);
   const rawLabel = track.label || '';
-  info.label = rawLabel.length > 34 ? rawLabel.slice(0, 32) + '…' : rawLabel;
+  info.label = rawLabel.length > 32 ? rawLabel.slice(0, 30) + '…' : rawLabel;
 
+  imageCapture = null;
   if (!renderer) renderer = new Renderer(canvas);
-  renderer.resize(info.w, info.h);
-  fitView();
-  updateBadge();
-  updateCapsText();
-  updateTorchBtn();
-  updateZoomRow();
-
+  applyOutputSize();
+  updateBadge(); updateCapsText(); updateTorchBtn(); updateZoomRow();
   await buildAudio(s);
   startLoop();
   maybeInitFaceAI();
+  prepImageCapture();
   return true;
+}
+
+function applyOutputSize() {
+  const [w, h] = targetSize(info.w, info.h);
+  info.outW = w; info.outH = h;
+  canvas.width = w; canvas.height = h;
+  fitView();
+  updateBadge();
 }
 
 function teardownStream() {
   stopLoop();
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; track = null; }
-  teardownAudio();
-  face.box = null;
+  teardownAudio(); face.box = null;
 }
-
-function startLoop() { stopLoop(); rafId = requestAnimationFrame(loop); }
+function startLoop() { stopLoop(); perf.last = 0; perf.samples = []; perf.startedAt = performance.now(); rafId = requestAnimationFrame(loop); }
 function stopLoop() { if (rafId) cancelAnimationFrame(rafId), rafId = 0; }
 
-let lastFrameT = 0;
 function loop(t) {
   rafId = requestAnimationFrame(loop);
   if (!video.videoWidth || !renderer) return;
+  const now = t || performance.now();
   if (video.videoWidth !== info.w || video.videoHeight !== info.h) {
     info.w = video.videoWidth; info.h = video.videoHeight;
-    renderer.resize(info.w, info.h);
-    fitView();
-    updateBadge();
+    applyOutputSize();
   }
-  const now = t || performance.now();
+  analyzeScene(now);
   if (state.faceAI && face.ready) trackFace(now);
-  const P = params();
-  renderer.render(video, info.w, info.h, P);
+  renderer.render(video, info.w, info.h, params(), info.outW, info.outH);
   if (face.box) checkFaceDistance();
-  lastFrameT = now;
+  watchPerf(now);
+}
+
+function watchPerf(now) {
+  if (now - perf.startedAt < 2500) { perf.last = now; return; }
+  if (perf.last) {
+    const dt = now - perf.last;
+    if (dt > 0 && dt < 400) perf.samples.push(dt);
+  }
+  perf.last = now;
+  if (perf.samples.length < 24) return;
+  const avg = perf.samples.reduce((a, b) => a + b, 0) / perf.samples.length;
+  perf.samples = [];
+  if (avg > 44 && perf.tier === 0) {
+    perf.tier = 1;
+    updateCapsText();
+    toast('خفضت المعالجة شوية عشان الصورة تفضل سلسة', 2000);
+  } else if (avg > 44 && perf.tier === 1) {
+    perf.tier = 2;
+    if (!rec) applyOutputSize();
+    updateCapsText();
+    toast('قللت الدقة تلقائيًا عشان مفيش تهنيج — تقدر تظبطها من الإعدادات', 2600);
+  }
 }
 
 function checkFaceDistance() {
@@ -535,78 +595,82 @@ function checkFaceDistance() {
 
 function params() {
   const f = face.box;
+  const L = LOOKS[state.look] || LOOKS[2];
   const mirror = state.mirror && state.facing === 'user';
   const m = (v) => (mirror ? 1 - v : v);
+  const noiseF = auto.ready ? clamp((auto.noise - 0.18) / 0.5, 0, 1) : 0;
+  const darkF = auto.ready ? clamp((0.34 - auto.luma) / 0.3, 0, 1) : 0;
+  const brightF = auto.ready ? clamp((auto.luma - 0.62) / 0.3, 0, 1) : 0;
+  const flatF = auto.ready ? clamp((0.16 - auto.contrast) / 0.14, 0, 1) : 0;
+  const smMul = (1 + 0.9 * noiseF + 0.5 * darkF) * (1 - 0.35 * flatF);
+  const deMul = (1 - 0.45 * noiseF + 0.5 * flatF) * (1 + 0.15 * brightF);
   const p = {
-    smooth: state.smooth,
-    detail: state.detail,
-    grade: state.look === 0 ? 0 : state.look === 1 ? 0.6 : 1.0,
-    distort: state.frontFix ? (state.facing === 'user' ? 0.055 : 0.025) : 0,
-    crop: state.frontFix ? 1.10 : 1.0,
+    smooth: clamp(state.smooth * L.sm * smMul, 0, 1),
+    detail: clamp(state.detail * L.de * deMul, 0, 1.6),
+    lift: (0.055 * darkF) + (0.02 * noiseF),
+    hiCut: 0.55 * brightF,
+    style: L.style,
+    distort: state.frontFix ? (state.facing === 'user' ? 0.042 : 0.02) : 0,
+    crop: state.frontFix ? 1.05 : 1.0,
     mirror,
+    low: perf.tier >= 1,
+    photo: false,
     face: { on: false, cx: 0.5, cy: 0.5, rx: 0.2, ry: 0.25, eyeL: [0.4, 0.45], eyeR: [0.6, 0.45], mouth: [0.5, 0.62] },
   };
   if (f && state.faceAI) {
     p.face = {
-      on: true,
-      cx: m(f.cx), cy: f.cy,
-      rx: f.rx, ry: f.ry,
-      eyeL: [m(f.eyeL[0]), f.eyeL[1]],
-      eyeR: [m(f.eyeR[0]), f.eyeR[1]],
-      mouth: [m(f.mouth[0]), f.mouth[1]],
+      on: true, cx: m(f.cx), cy: f.cy, rx: f.rx, ry: f.ry,
+      eyeL: [m(f.eyeL[0]), f.eyeL[1]], eyeR: [m(f.eyeR[0]), f.eyeR[1]], mouth: [m(f.mouth[0]), f.mouth[1]],
     };
   }
   return p;
 }
 
+function bitrate() {
+  const fps = Math.min(info.fps || 30, 60);
+  const px = Math.max(1, (info.outW || 1920) * (info.outH || 1080));
+  return Math.round(Math.min(110e6, px * fps * 0.34));
+}
+
 function fitView() {
   const cw = canvas.width, ch = canvas.height;
   if (!cw || !ch) return;
-  const vw = window.innerWidth, vh = window.innerHeight;
-  const s = Math.max(vw / cw, vh / ch);
+  const s = Math.max(window.innerWidth / cw, window.innerHeight / ch);
   canvas.style.width = Math.round(cw * s) + 'px';
   canvas.style.height = Math.round(ch * s) + 'px';
 }
-window.addEventListener('resize', () => { fitView(); });
+window.addEventListener('resize', fitView);
 window.addEventListener('orientationchange', () => setTimeout(fitView, 300));
 
 function updateBadge() {
-  const mbps = Math.round(bitrate() / 1e6);
-  badge.textContent = `${info.w}×${info.h} · ${info.fps}إ · ${mbps}م.ب/ث`;
+  const h = info.outH || 0;
+  const label = h >= 2000 ? '4K' : h >= 1400 ? '1440p' : h >= 1000 ? '1080p' : h >= 700 ? '720p' : (h + 'p');
+  badge.textContent = `${label} · ${info.fps}إ · ${Math.round(bitrate() / 1e6)}م.ب/ث`;
 }
 function updateCapsText() {
-  const c = info.caps || {};
   const lines = [];
   lines.push('الكاميرا: ' + (state.facing === 'user' ? 'الأمامية' : 'الخلفية') + (info.label ? ' — ' + info.label : ''));
-  lines.push('اللي شغال دلوقتي: ' + info.w + '×' + info.h + ' @ ' + info.fps + ' إطار/ث');
+  lines.push('الكاميرا بتدي: ' + info.w + '×' + info.h + ' @ ' + info.fps + ' إطار/ث');
+  lines.push('التسجيل: ' + info.outW + '×' + info.outH + ' بجودة ' + Math.round(bitrate() / 1e6) + ' ميجا/ث');
   if (info.maxW) lines.push('أقصى حاجة الكاميرا بتقول عليها: ' + info.maxW + '×' + info.maxH + (info.maxFps ? ' @ ' + info.maxFps + ' إطار' : ''));
   if (info.zoom) lines.push('زووم: ' + info.zoom.min.toFixed(1) + '× → ' + info.zoom.max.toFixed(1) + '×');
   lines.push('تتبع الوجه: ' + (face.ready ? 'شغال' : face.failed ? 'مش متاح (التنعيم شغال برضه)' : 'بيجهز…'));
-  lines.push('الملف بيتسجل بجودة ' + Math.round(bitrate() / 1e6) + ' ميجا/ثانية (كاميرا الموبايل العادية بتسجل أقل من كده).');
+  lines.push('وضع الأداء: ' + (perf.tier === 0 ? 'كامل' : perf.tier === 1 ? 'مخفف' : 'مخفف + دقة أقل'));
   lines.push('المتصفح بيدي أقصى حاجة الكاميرا بتوفرها له — 8K وHDR والتحكم اليدوي مش متاحين من المتصفح.');
   $('caps').textContent = lines.join('\n');
 }
 function updateTorchBtn() { btnTorch.classList.toggle('hidden', !(state.facing === 'environment' && info.torch)); }
 function updateZoomRow() {
-  const show = state.facing === 'environment' && info.zoom;
+  const show = state.facing === 'environment' && !!info.zoom;
   zoomRow.classList.toggle('hidden', !show);
-  if (show) {
-    zoomRow.querySelectorAll('button').forEach((b) => {
-      const z = Number(b.dataset.zoom);
-      b.classList.toggle('hidden', z > info.zoom.max + 0.01 || z < info.zoom.min - 0.01);
-    });
-  }
-}
-
-function bitrate() {
-  const fps = info.fps || 30;
-  const px = Math.max(1, (info.w || 1920) * (info.h || 1080));
-  return Math.round(Math.min(110e6, px * fps * 0.34));
+  if (show) zoomRow.querySelectorAll('button').forEach((b) => {
+    const z = Number(b.dataset.zoom);
+    b.classList.toggle('hidden', z > info.zoom.max + 0.01 || z < info.zoom.min - 0.01);
+  });
 }
 
 /* ------------------------------------------------------------------ recording */
-let rec = null, chunks = [], capStream = null, recStart = 0, recTimer = 0, wakeLock = null;
-let lastResult = null;
+let rec = null, chunks = [], capStream = null, recStart = 0, recTimer = 0, wakeLock = null, lastResult = null;
 
 function pickMime() {
   const list = [
@@ -618,9 +682,7 @@ function pickMime() {
     'video/webm;codecs="vp8,opus"',
     'video/webm',
   ];
-  for (const m of list) {
-    try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) {}
-  }
+  for (const m of list) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) {} }
   return '';
 }
 
@@ -628,20 +690,18 @@ async function startRec() {
   if (rec || !stream) return false;
   if (faceDeferred && !face.ready && !face.failed) { faceDeferred = false; initFaceAI(); }
   if (audioCtx && audioCtx.state === 'suspended') { try { await audioCtx.resume(); } catch (e) {} }
+  vibrate(18);
   const fps = clamp(info.fps || 30, 24, 60);
   capStream = canvas.captureStream(fps);
-  if (audioDest && audioDest.stream.getAudioTracks().length) {
-    capStream.addTrack(audioDest.stream.getAudioTracks()[0]);
-  }
+  if (audioDest && audioDest.stream.getAudioTracks().length) capStream.addTrack(audioDest.stream.getAudioTracks()[0]);
   const mime = pickMime();
   const opts = { videoBitsPerSecond: bitrate(), audioBitsPerSecond: 192000 };
   if (mime) opts.mimeType = mime;
   try { rec = new MediaRecorder(capStream, opts); }
   catch (e) { try { rec = new MediaRecorder(capStream); } catch (e2) { toast('التسجيل مش متاح على المتصفح ده'); return false; } }
-
   chunks = [];
   rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
-  rec.onstop = () => finishRec();
+  rec.onstop = finishRec;
   rec.start(1000);
   recStart = Date.now();
   btnRec.classList.add('recording');
@@ -653,15 +713,8 @@ async function startRec() {
   try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
   return true;
 }
-
-function stopRecIfAny() {
-  if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch (e) {} }
-}
-
-function stopRec() {
-  if (!rec) return;
-  try { rec.stop(); } catch (e) {}
-}
+function stopRecIfAny() { if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch (e) {} } }
+function stopRec() { if (!rec) return; vibrate(12); try { rec.stop(); } catch (e) {} }
 
 function finishRec() {
   clearInterval(recTimer);
@@ -671,8 +724,7 @@ function finishRec() {
   if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
   const type = (rec && rec.mimeType) || 'video/mp4';
   const blob = new Blob(chunks, { type: type.split(';')[0] });
-  chunks = [];
-  rec = null;
+  chunks = []; rec = null;
   if (capStream) { capStream.getTracks().forEach((t) => t.stop()); capStream = null; }
   if (!blob.size) { toast('التسجيل طلع فاضي، جرّب تاني'); return; }
   showResult(blob, 'video');
@@ -680,90 +732,162 @@ function finishRec() {
 
 /* ------------------------------------------------------------------ photo */
 let imageCapture = null;
-async function capturePhoto() {
-  let bmp = null, w = 0, h = 0;
+
+async function prepImageCapture() {
+  if (!window.ImageCapture || !track) return;
   try {
-    if (!imageCapture && window.ImageCapture && track) imageCapture = new ImageCapture(track);
-    if (imageCapture && imageCapture.takePhoto) {
-      const blob = await imageCapture.takePhoto();
-      bmp = await createImageBitmap(blob);
-      w = bmp.width; h = bmp.height;
+    if (!imageCapture) imageCapture = new ImageCapture(track);
+    const caps = await imageCapture.getPhotoCapabilities().catch(() => null);
+    if (caps && caps.imageWidth && caps.imageWidth.max) {
+      await imageCapture.setOptions({ imageWidth: caps.imageWidth.max, imageHeight: caps.imageHeight.max, redEyeReduction: 'never' });
+      info.stillMax = caps.imageWidth.max + '×' + caps.imageHeight.max;
     }
-  } catch (e) { bmp = null; }
-  if (!bmp) {
-    w = info.w; h = info.h;
-    bmp = await createImageBitmap(canvas);
+  } catch (e) {}
+}
+
+function smallGray(bmp, w) {
+  const h = Math.max(1, Math.round(bmp.height * w / bmp.width));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(bmp, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data;
+  const g = new Float32Array(w * h);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) g[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+  return { g, w, h };
+}
+function estimateShift(a, b) {
+  const W = 160;
+  const A = smallGray(a, W), B = smallGray(b, W);
+  const R = 5;
+  let best = { x: 0, y: 0, err: Infinity };
+  for (let dy = -R; dy <= R; dy++) {
+    for (let dx = -R; dx <= R; dx++) {
+      let err = 0, n = 0;
+      for (let y = R; y < A.h - R; y += 2) {
+        for (let x = R; x < A.w - R; x += 2) {
+          const d = A.g[y * A.w + x] - B.g[(y + dy) * B.w + (x + dx)];
+          err += d * d; n++;
+        }
+      }
+      err /= n;
+      if (err < best.err) best = { x: dx, y: dy, err };
+    }
   }
-  const out = document.createElement('canvas');
-  out.width = w; out.height = h;
+  const s = a.width / A.w;
+  return { x: Math.round(best.x * s), y: Math.round(best.y * s) };
+}
+async function burstStills(n, maxSide) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    let bmp = null;
+    try { const blob = await imageCapture.takePhoto(); bmp = await createImageBitmap(blob); }
+    catch (e) { break; }
+    const s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const w = Math.round(bmp.width * s), h = Math.round(bmp.height * s);
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+    out.push(await createImageBitmap(c));
+  }
+  return out;
+}
+async function capturePhoto() {
+  vibrate(15);
+  const P = { ...params(), photo: true, low: false };
+  const MAXSIDE = 2560;
+  let frames = [];
+  if (!imageCapture) await prepImageCapture();
+  if (imageCapture && imageCapture.takePhoto) {
+    toast('ثبّت لحظة… بجمع ٣ لقطات عشان أنقّي الصورة', 1800);
+    frames = await burstStills(3, MAXSIDE);
+  }
+  if (!frames.length) {
+    const w = info.w, h = info.h;
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(video, 0, 0, w, h);
+    frames = [await createImageBitmap(c)];
+  }
+  const base = frames[0];
+  const targetAspect = (info.outW && info.outH) ? info.outW / info.outH : base.width / base.height;
+  let cw = base.width, ch = base.height;
+  if (base.width / base.height > targetAspect) cw = Math.round(base.height * targetAspect);
+  else ch = Math.round(base.width / targetAspect);
+  const cx0 = Math.round((base.width - cw) / 2), cy0 = Math.round((base.height - ch) / 2);
+
+  const acc = document.createElement('canvas'); acc.width = cw; acc.height = ch;
+  const actx = acc.getContext('2d');
+  actx.globalCompositeOperation = 'lighter';
+  actx.globalAlpha = 1 / frames.length;
+  for (let i = 0; i < frames.length; i++) {
+    let dx = 0, dy = 0;
+    if (i > 0) { const s = estimateShift(base, frames[i]); dx = s.x; dy = s.y; }
+    actx.drawImage(frames[i], cx0 - dx, cy0 - dy, cw, ch, 0, 0, cw, ch);
+  }
+  const stacked = await createImageBitmap(acc);
+
+  const out = document.createElement('canvas'); out.width = cw; out.height = ch;
   const r = new Renderer(out);
-  r.render(bmp, w, h, params());
-  const blob = await new Promise((res) => out.toBlob(res, 'image/jpeg', 0.95));
+  r.render(stacked, cw, ch, P, cw, ch);
+  const blob = await new Promise((res) => out.toBlob(res, 'image/jpeg', 0.96));
+  info.lastStill = cw + 'x' + ch + ' frames=' + frames.length;
   showResult(blob, 'photo');
 }
 
 /* ------------------------------------------------------------------ result */
 function stamp() {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, '0');
+  const d = new Date(), p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
-
 function showResult(blob, kind) {
+  if (lastResult) { try { URL.revokeObjectURL(lastResult.url); } catch (e) {} }
   lastResult = { blob, kind, url: URL.createObjectURL(blob) };
   resMedia.innerHTML = '';
   let el;
   if (kind === 'video') {
     el = document.createElement('video');
-    el.src = lastResult.url; el.controls = true; el.playsInline = true; el.muted = false;
-    $('resTitle').textContent = 'تم التصوير 🎬';
+    el.src = lastResult.url; el.controls = true; el.playsInline = true;
+    $('resTitle').textContent = 'الفيديو جاهز';
     const mb = (blob.size / 1048576).toFixed(1);
-    const dur = Math.round((Date.now() - recStart) / 1000);
+    const dur = Math.max(1, Math.round((Date.now() - recStart) / 1000));
     const fmt = blob.type.includes('mp4') ? 'MP4' : 'WebM';
-    resInfo.textContent = `${mb} ميجا · ${info.w}×${info.h} · ${dur} ثانية · ${fmt}`;
+    resInfo.textContent = `${mb} ميجا · ${info.outW}×${info.outH} · ${dur} ثانية · ${fmt}`;
   } else {
     el = document.createElement('img');
     el.src = lastResult.url;
-    $('resTitle').textContent = 'تم التصوير 📸';
-    resInfo.textContent = (blob.size / 1048576).toFixed(1) + ' ميجا';
+    $('resTitle').textContent = 'الصورة جاهزة';
+    resInfo.textContent = (blob.size / 1048576).toFixed(1) + ' ميجا · ' + (el.width || '');
   }
   resMedia.appendChild(el);
+  thumbImg.src = lastResult.url; thumbImg.classList.add('on');
   resultEl.classList.remove('hidden');
-  thumbImg.src = lastResult.url;
 }
-
+function closeResult() { resultEl.classList.add('hidden'); resMedia.innerHTML = ''; }
 function fileName() {
   const ext = lastResult && lastResult.kind === 'photo' ? 'jpg' : (lastResult.blob.type.includes('mp4') ? 'mp4' : 'webm');
   return `SaadCam-${stamp()}.${ext}`;
 }
-
 function saveResult() {
   if (!lastResult) return;
   const a = document.createElement('a');
-  a.href = lastResult.url;
-  a.download = fileName();
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  a.href = lastResult.url; a.download = fileName();
+  document.body.appendChild(a); a.click(); a.remove();
   toast('اتحفظ في التنزيلات');
 }
-
 async function shareResult() {
   if (!lastResult) return;
   const file = new File([lastResult.blob], fileName(), { type: lastResult.blob.type });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file] }); } catch (e) {}
-  } else {
-    toast('المشاركة مش متاحة — استخدم «حفظ»');
-  }
+  } else { toast('المشاركة مش متاحة — استخدم «حفظ»'); }
 }
 
 /* ------------------------------------------------------------------ ui wiring */
 function syncUI() {
   document.querySelectorAll('#looks button').forEach((b) => b.classList.toggle('on', Number(b.dataset.look) === state.look));
   document.querySelectorAll('#segQuality button').forEach((b) => b.classList.toggle('on', b.dataset.q === state.quality));
-  btnMode.textContent = state.mode === 'video' ? 'صورة' : 'فيديو';
+  document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === state.mode));
+  btnRec.classList.toggle('photo', state.mode === 'photo');
   gridEl.classList.toggle('hidden', !state.grid);
+  btnGrid.classList.toggle('on', state.grid);
   $('swFrontFix').checked = state.frontFix;
   $('swMirror').checked = state.mirror;
   $('swAudio').checked = state.audioEnhance;
@@ -773,6 +897,9 @@ function syncUI() {
   $('rngDetail').value = Math.round(state.detail * 100);
   $('valSmooth').textContent = Math.round(state.smooth * 100) + '%';
   $('valDetail').textContent = Math.round(state.detail * 100) + '%';
+  $('qNote').textContent = state.quality === 'max'
+    ? '«الأعلى» بياخد دقة الكاميرا الكاملة. لو حسّيت بتهنيج، رجّع 1080p.'
+    : '1080p هو الأنسب للفيديو على الموبايل: نضيف وسريع. «الأعلى» بياخد دقة الكاميرا الكاملة وممكن يهنج على بعض الأجهزة.';
 }
 
 btnRec.addEventListener('click', async () => {
@@ -781,12 +908,10 @@ btnRec.addEventListener('click', async () => {
   await startRec();
 });
 
-btnMode.addEventListener('click', () => {
+document.querySelectorAll('#modes button').forEach((b) => b.addEventListener('click', () => {
   if (rec) { toast('اقفل التسجيل الأول'); return; }
-  state.mode = state.mode === 'video' ? 'photo' : 'video';
-  persist(); syncUI();
-  btnRec.classList.toggle('photo', state.mode === 'photo');
-});
+  state.mode = b.dataset.mode; persist(); syncUI();
+}));
 
 btnFlip.addEventListener('click', async () => {
   if (rec) { toast('اقفل التسجيل الأول'); return; }
@@ -804,13 +929,16 @@ btnTorch.addEventListener('click', async () => {
   } catch (e) { toast('الفلاش مش متاح'); }
 });
 
+btnGrid.addEventListener('click', () => { state.grid = !state.grid; persist(); syncUI(); });
+
 document.querySelectorAll('#looks button').forEach((b) => b.addEventListener('click', () => {
   state.look = Number(b.dataset.look); persist(); syncUI();
+  vibrate(8);
 }));
 
 document.querySelectorAll('#segQuality button').forEach((b) => b.addEventListener('click', async () => {
   if (rec) { toast('اقفل التسجيل الأول'); return; }
-  state.quality = b.dataset.q; persist(); syncUI();
+  state.quality = b.dataset.q; perf.tier = 0; persist(); syncUI();
   await openCamera();
 }));
 
@@ -827,86 +955,102 @@ btnSettings.addEventListener('click', () => { updateCapsText(); sheet.classList.
 $('btnCloseSheet').addEventListener('click', () => sheet.classList.add('hidden'));
 sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.classList.add('hidden'); });
 
-$('rngSmooth').addEventListener('input', (e) => {
-  state.smooth = Number(e.target.value) / 100; persist(); syncUI();
-});
-$('rngDetail').addEventListener('input', (e) => {
-  state.detail = Number(e.target.value) / 100; persist(); syncUI();
-});
+$('rngSmooth').addEventListener('input', (e) => { state.smooth = Number(e.target.value) / 100; persist(); syncUI(); });
+$('rngDetail').addEventListener('input', (e) => { state.detail = Number(e.target.value) / 100; persist(); syncUI(); });
 $('swFrontFix').addEventListener('change', (e) => { state.frontFix = e.target.checked; persist(); });
 $('swMirror').addEventListener('change', (e) => { state.mirror = e.target.checked; persist(); });
 $('swGrid').addEventListener('change', (e) => { state.grid = e.target.checked; persist(); syncUI(); });
-$('swFace').addEventListener('change', async (e) => {
-  state.faceAI = e.target.checked; persist();
-  if (state.faceAI) initFaceAI();
-});
+$('swFace').addEventListener('change', (e) => { state.faceAI = e.target.checked; persist(); if (state.faceAI) initFaceAI(); });
 $('swAudio').addEventListener('change', async (e) => {
   state.audioEnhance = e.target.checked; persist();
   if (rec) { toast('هيتطبق بعد التسجيل ده'); return; }
   await openCamera();
 });
+$('btnReset').addEventListener('click', async () => {
+  Object.assign(state, DEFAULTS); perf.tier = 0; persist(); syncUI();
+  sheet.classList.add('hidden');
+  await openCamera();
+  toast('رجعت كل الإعدادات زي الأول');
+});
 
+$('btnBackToCam').addEventListener('click', closeResult);
+$('btnCloseRes').addEventListener('click', closeResult);
 $('btnSave').addEventListener('click', saveResult);
 $('btnShare').addEventListener('click', shareResult);
 $('btnDiscard').addEventListener('click', () => {
   if (lastResult) { try { URL.revokeObjectURL(lastResult.url); } catch (e) {} }
-  lastResult = null;
-  resultEl.classList.add('hidden');
-  resMedia.innerHTML = '';
+  lastResult = null; thumbImg.classList.remove('on');
+  closeResult();
 });
 $('btnRetry').addEventListener('click', () => openCamera());
 
-/* keep preview fresh when app comes back */
+/* tap to focus + double tap to flip */
+let tapTimer = 0, lastTap = 0;
+canvas.addEventListener('pointerdown', async (ev) => {
+  const now = Date.now();
+  if (now - lastTap < 300) { clearTimeout(tapTimer); lastTap = 0; if (!rec) { state.facing = state.facing === 'user' ? 'environment' : 'user'; persist(); await openCamera(); } return; }
+  lastTap = now;
+  const r = canvas.getBoundingClientRect();
+  const x = clamp((ev.clientX - r.left) / r.width, 0, 1);
+  const y = clamp((ev.clientY - r.top) / r.height, 0, 1);
+  focusRing.style.left = (ev.clientX - $('app').getBoundingClientRect().left) + 'px';
+  focusRing.style.top = (ev.clientY - $('app').getBoundingClientRect().top) + 'px';
+  focusRing.classList.remove('hidden');
+  clearTimeout(tapTimer);
+  tapTimer = setTimeout(() => focusRing.classList.add('hidden'), 900);
+  if (!track) return;
+  const mx = state.mirror && state.facing === 'user' ? 1 - x : x;
+  try {
+    await track.applyConstraints({ advanced: [{ pointsOfInterest: [{ x: mx, y }], focusMode: 'single-shot' }] });
+    setTimeout(() => { track && track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}); }, 2200);
+  } catch (e) {}
+});
+
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && stream && !rec) startLoop();
 });
 
-/* ------------------------------------------------------------------ boot */
-async function boot() {
-  syncUI();
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    showBlocker('المتصفح مش بيدعم الكاميرا', 'افتح الرابط من كروم على الموبايل. لو فاتحه من متصفح تاني، انسخ الرابط وافتحه في كروم.');
-    return;
-  }
-  await openCamera();
-}
-
 /* install prompt */
 let installEvent = null;
 window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault();
-  installEvent = e;
+  e.preventDefault(); installEvent = e;
   const b = $('btnInstall');
-  if (b) { b.classList.remove('hidden'); b.textContent = 'تثبيت'; }
+  if (b) { b.classList.remove('hidden'); }
 });
 const installBtn = $('btnInstall');
 if (installBtn) installBtn.addEventListener('click', async () => {
   if (!installEvent) { toast('من قائمة كروم ⋮ اختار «إضافة إلى الشاشة الرئيسية»'); return; }
   installEvent.prompt();
   try { await installEvent.userChoice; } catch (e) {}
-  installEvent = null;
-  installBtn.classList.add('hidden');
+  installEvent = null; installBtn.classList.add('hidden');
 });
 
-/* first-run hint */
-if (!localStorage.getItem('saadcam.seen')) {
-  setTimeout(() => { toast('دوس الزرار الأحمر وخلاص — كل حاجة بتتظبط لوحدها', 4200); localStorage.setItem('saadcam.seen', '1'); }, 1800);
+/* first run */
+if (!localStorage.getItem('saadcam.seen3')) {
+  setTimeout(() => { toast('دوس الزرار وخلاص — كل حاجة بتتظبط لوحدها', 4000); localStorage.setItem('saadcam.seen3', '1'); }, 1600);
 }
 
 /* service worker */
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
-  });
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
 }
 
-/* test hooks */
+/* boot */
+async function boot() {
+  syncUI();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showBlocker('المتصفح مش بيدعم الكاميرا', 'افتح الرابط من كروم على الموبايل.');
+    return;
+  }
+  await openCamera();
+}
+
 window.__saadcam = {
-  state, info, face,
+  state, info, face, perf,
   get ready() { return !!(stream && renderer && info.w); },
   get recording() { return !!rec; },
   get lastResult() { return lastResult; },
-  startRec, stopRec, capturePhoto, openCamera, saveResult,
+  startRec, stopRec, capturePhoto, openCamera, saveResult, closeResult,
   set(o) { Object.assign(state, o); persist(); syncUI(); },
   bitrate,
 };

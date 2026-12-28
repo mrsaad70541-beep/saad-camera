@@ -1,4 +1,4 @@
-const CACHE = 'saadcam-v1';
+const CACHE = 'saadcam-v3';
 const SHELL = [
   './', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png',

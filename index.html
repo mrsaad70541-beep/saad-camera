@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<meta name="theme-color" content="#0a0a0d">
+<meta name="theme-color" content="#08080b">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -14,14 +14,13 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-
 <div id="app">
 
-  <!-- live view -->
   <div id="stage">
     <video id="src" playsinline muted autoplay></video>
     <canvas id="view"></canvas>
     <div id="grid" class="grid hidden"><i></i><i></i><i></i><i></i></div>
+    <div id="focusRing" class="focusring hidden"></div>
 
     <div id="topbar">
       <button id="btnSettings" class="iconbtn" aria-label="الإعدادات">
@@ -29,136 +28,135 @@
       </button>
       <div id="badge" class="badge">…</div>
       <div class="topright">
+        <button id="btnGrid" class="iconbtn" aria-label="الشبكة">
+          <svg viewBox="0 0 24 24"><path d="M4 4h16v16H4V4Zm1.6 1.6v5.1h5.1V5.6H5.6Zm6.7 0v5.1h5.1V5.6h-5.1Zm-6.7 6.7v5.1h5.1v-5.1H5.6Zm6.7 0v5.1h5.1v-5.1h-5.1Z"/></svg>
+        </button>
         <button id="btnTorch" class="iconbtn hidden" aria-label="الفلاش">
           <svg viewBox="0 0 24 24"><path d="M9 2h6l-1 7h4l-9 13 2-9H7l2-11Z"/></svg>
-        </button>
-        <button id="btnFlip" class="iconbtn" aria-label="تبديل الكاميرا">
-          <svg viewBox="0 0 24 24"><path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Zm8 3.2a3.3 3.3 0 1 0 0 6.6 3.3 3.3 0 0 0 0-6.6Zm-6-1.7a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>
         </button>
       </div>
     </div>
 
     <div id="zoomRow" class="zoomrow hidden">
-      <button data-zoom="1">1×</button>
+      <button data-zoom="1" class="on">1×</button>
       <button data-zoom="2">2×</button>
       <button data-zoom="3">3×</button>
       <button data-zoom="5">5×</button>
     </div>
 
-    <div id="recHud" class="rechud hidden">
-      <span class="dot"></span><span id="recTime">0:00</span>
-    </div>
-
+    <div id="recHud" class="rechud hidden"><span class="dot"></span><span id="recTime">0:00</span></div>
     <div id="hint" class="hint hidden"></div>
     <div id="toast" class="toast hidden"></div>
 
     <div id="bottombar">
       <div id="micbar" class="micbar"><div id="miclevel"></div></div>
+
       <div id="looks" class="looks">
-        <button data-look="0">طبيعي</button>
-        <button data-look="1" class="on">سينمائي</button>
-        <button data-look="2">ناصع</button>
+        <button data-look="0">أصلي</button>
+        <button data-look="1" class="on">طبيعي</button>
+        <button data-look="2">سينمائي</button>
+        <button data-look="3">ناصع</button>
       </div>
 
       <div class="mainrow">
-        <button id="thumb" class="thumb" aria-label="آخر مقطع">
-          <img id="thumbImg" alt="">
+        <button id="thumb" class="thumb" aria-label="آخر لقطة"><img id="thumbImg" alt=""></button>
+        <button id="btnRec" class="rec" aria-label="تصوير"><span class="recinner"></span></button>
+        <button id="btnFlip" class="iconbtn big" aria-label="تبديل الكاميرا">
+          <svg viewBox="0 0 24 24"><path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Zm8 3.2a3.3 3.3 0 1 0 0 6.6 3.3 3.3 0 0 0 0-6.6Zm-6-1.7a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>
         </button>
+      </div>
 
-        <button id="btnRec" class="rec" aria-label="تصوير">
-          <span class="recinner"></span>
-        </button>
-
-        <button id="btnMode" class="mode" aria-label="تبديل الوضع">صورة</button>
+      <div id="modes" class="modes">
+        <button data-mode="video" class="on">فيديو</button>
+        <button data-mode="photo">صورة</button>
       </div>
     </div>
   </div>
 
-  <!-- permission / error screen -->
   <div id="blocker" class="blocker hidden">
     <h2 id="blockTitle">محتاج إذن الكاميرا</h2>
     <p id="blockMsg"></p>
     <button id="btnRetry" class="primary">جرّب تاني</button>
   </div>
 
-  <!-- settings sheet -->
   <div id="sheet" class="sheet hidden">
-    <div class="sheethead">
-      <h3>الإعدادات</h3>
-      <button id="btnCloseSheet" class="iconbtn small" aria-label="قفل">✕</button>
-    </div>
-    <div class="sheetbody">
+    <div class="sheetcard">
+      <div class="sheethead">
+        <h3>الإعدادات</h3>
+        <button id="btnCloseSheet" class="iconbtn small" aria-label="قفل">✕</button>
+      </div>
+      <div class="sheetbody">
 
-      <div class="row">
-        <label>جودة التسجيل</label>
-        <div class="seg" id="segQuality">
-          <button data-q="auto" class="on">الأعلى</button>
-          <button data-q="1080">1080p</button>
-          <button data-q="720">720p</button>
+        <div class="group">
+          <div class="row">
+            <label>دقة التسجيل</label>
+            <div class="seg" id="segQuality">
+              <button data-q="720">720p</button>
+              <button data-q="1080" class="on">1080p</button>
+              <button data-q="max">الأعلى</button>
+            </div>
+          </div>
+          <div class="note" id="qNote">1080p هو الأنسب للفيديو على الموبايل: نضيف وسريع. «الأعلى» بياخد دقة الكاميرا الكاملة وممكن يهنج على بعض الأجهزة.</div>
         </div>
-      </div>
 
-      <div class="row col">
-        <label>تنعيم البشرة <b id="valSmooth">55%</b></label>
-        <input type="range" id="rngSmooth" min="0" max="100" value="55">
-      </div>
+        <div class="group">
+          <div class="row col">
+            <label>قوة تنعيم البشرة <b id="valSmooth">55%</b></label>
+            <input type="range" id="rngSmooth" min="0" max="100" value="55">
+          </div>
+          <div class="row col">
+            <label>حدة التفاصيل <b id="valDetail">45%</b></label>
+            <input type="range" id="rngDetail" min="0" max="100" value="45">
+          </div>
+        </div>
 
-      <div class="row col">
-        <label>حدة التفاصيل <b id="valDetail">45%</b></label>
-        <input type="range" id="rngDetail" min="0" max="100" value="45">
-      </div>
+        <div class="group">
+          <div class="row"><label>تصحيح كاميرا الأمامية</label>
+            <label class="switch"><input type="checkbox" id="swFrontFix" checked><span></span></label></div>
+          <div class="row"><label>عكس الصورة (زي المراية)</label>
+            <label class="switch"><input type="checkbox" id="swMirror" checked><span></span></label></div>
+          <div class="row"><label>تحسين الصوت تلقائي</label>
+            <label class="switch"><input type="checkbox" id="swAudio" checked><span></span></label></div>
+          <div class="row"><label>شبكة التصوير</label>
+            <label class="switch"><input type="checkbox" id="swGrid"><span></span></label></div>
+          <div class="row"><label>تتبع الوجه بالذكاء الاصطناعي</label>
+            <label class="switch"><input type="checkbox" id="swFace" checked><span></span></label></div>
+        </div>
 
-      <div class="row">
-        <label>تصحيح كاميرا الأمامية</label>
-        <label class="switch"><input type="checkbox" id="swFrontFix" checked><span></span></label>
-      </div>
+        <div class="group">
+          <div class="row"><label>ثبّت التطبيق على الشاشة</label>
+            <button id="btnInstall" class="ghost small-btn hidden">تثبيت</button></div>
+          <div class="row"><label>إعادة كل الإعدادات</label>
+            <button id="btnReset" class="ghost small-btn">إعادة ضبط</button></div>
+        </div>
 
-      <div class="row">
-        <label>عكس الصورة (زي المراية)</label>
-        <label class="switch"><input type="checkbox" id="swMirror" checked><span></span></label>
+        <div class="caps" id="caps"></div>
+        <div class="fine">كل حاجة أوتوماتيك. تقدر تسيبها زي ما هي وتصوّر على طول.</div>
       </div>
-
-      <div class="row">
-        <label>تحسين الصوت تلقائي</label>
-        <label class="switch"><input type="checkbox" id="swAudio" checked><span></span></label>
-      </div>
-
-      <div class="row">
-        <label>شبكة التصوير</label>
-        <label class="switch"><input type="checkbox" id="swGrid"><span></span></label>
-      </div>
-
-      <div class="row">
-        <label>تتبع الوجه بالذكاء الاصطناعي</label>
-        <label class="switch"><input type="checkbox" id="swFace" checked><span></span></label>
-      </div>
-
-      <div class="row">
-        <label>ثبّت التطبيق على الشاشة</label>
-        <button id="btnInstall" class="ghost small-btn hidden">تثبيت</button>
-      </div>
-
-      <div class="caps" id="caps"></div>
-      <div class="fine">كل حاجة أوتوماتيك. تقدر تسيبها زي ما هي وتصوّر على طول.</div>
     </div>
   </div>
 
-  <!-- result sheet -->
   <div id="result" class="result hidden">
     <div class="resultbox">
-      <h3 id="resTitle">تم التصوير</h3>
+      <div class="reshead">
+        <button id="btnCloseRes" class="iconbtn small" aria-label="رجوع">✕</button>
+        <h3 id="resTitle">تم التصوير</h3>
+        <span class="spacer"></span>
+      </div>
       <div id="resMedia"></div>
       <div class="resactions">
-        <button id="btnSave" class="primary">حفظ في الموبايل</button>
-        <button id="btnShare" class="ghost">مشاركة</button>
-        <button id="btnDiscard" class="ghost danger">حذف</button>
+        <button id="btnBackToCam" class="primary">رجوع للكاميرا</button>
+        <div class="resrow">
+          <button id="btnSave" class="ghost">حفظ في الموبايل</button>
+          <button id="btnShare" class="ghost">مشاركة</button>
+        </div>
       </div>
       <div class="fine" id="resInfo"></div>
+      <button id="btnDiscard" class="linkbtn">حذف اللقطة</button>
     </div>
   </div>
 
 </div>
-
 <script type="module" src="app.js"></script>
 </body>
 </html>
