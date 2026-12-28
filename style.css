@@ -85,8 +85,10 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;paddin
 .rec .recinner{width:60px;height:60px;border-radius:50%;background:var(--red);transition:all .16s}
 .rec.recording .recinner{width:30px;height:30px;border-radius:7px}
 .rec.photo .recinner{background:#fff}
-.thumb{width:50px;height:50px;border-radius:12px;overflow:hidden;border:1px solid var(--line);
-  background:rgba(255,255,255,.07);justify-self:start}
+.thumb{width:50px;height:50px;border-radius:12px;overflow:hidden;border:1px solid rgba(255,255,255,.28);
+  background:rgba(255,255,255,.14);justify-self:start;position:relative}
+.thumb:after{content:"";position:absolute;inset:0;margin:auto;width:14px;height:14px;border-radius:50%;
+  border:2px solid rgba(255,255,255,.45)}
 .thumb img{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .2s}
 .thumb img.on{opacity:1}
 
@@ -143,3 +145,15 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;heigh
 .resrow .ghost{flex:1}
 .ghost{background:var(--panel2);border:1px solid var(--line);padding:12px;border-radius:13px;font-size:14.5px}
 .linkbtn{display:block;width:100%;margin-top:10px;font-size:12.5px;color:#ff8a80;padding:6px}
+
+/* install bar */
+.installbar{position:absolute;top:calc(var(--safe-top) + 62px);left:50%;transform:translateX(-50%);
+  display:flex;align-items:center;gap:6px;z-index:8;max-width:94%}
+.installbtn{display:flex;align-items:center;gap:8px;background:rgba(245,185,66,.96);color:#1a1206;
+  font-weight:700;font-size:13.5px;padding:10px 16px;border-radius:999px;
+  box-shadow:0 6px 18px rgba(0,0,0,.35);white-space:nowrap}
+.installbtn svg{width:18px;height:18px;fill:#1a1206}
+.installx{width:28px;height:28px;border-radius:50%;background:rgba(16,16,21,.75);
+  border:1px solid var(--line);color:#fff;font-size:12px;display:grid;place-items:center}
+body.hasinstall .toast{top:calc(var(--safe-top) + 118px)}
+body.hasinstall .rechud{top:calc(var(--safe-top) + 118px)}

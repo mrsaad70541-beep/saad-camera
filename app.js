@@ -1030,23 +1030,59 @@ document.addEventListener('visibilitychange', () => {
 
 /* install prompt */
 let installEvent = null;
-window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault(); installEvent = e;
-  const b = $('btnInstall');
-  if (b) { b.classList.remove('hidden'); }
-});
-const installBtn = $('btnInstall');
-if (installBtn) installBtn.addEventListener('click', async () => {
-  if (!installEvent) { toast('من قائمة كروم ⋮ اختار «إضافة إلى الشاشة الرئيسية»'); return; }
-  installEvent.prompt();
-  try { await installEvent.userChoice; } catch (e) {}
-  installEvent = null; installBtn.classList.add('hidden');
-});
-
-/* first run */
-if (!localStorage.getItem('saadcam.seen4')) {
-  setTimeout(() => { toast('دوس الزرار وخلاص — كل حاجة بتتظبط لوحدها', 4000); localStorage.setItem('saadcam.seen4', '1'); }, 1600);
+const isStandalone = () => {
+  try {
+    return window.matchMedia('(display-mode: standalone)').matches ||
+           window.matchMedia('(display-mode: fullscreen)').matches ||
+           navigator.standalone === true;
+  } catch (e) { return false; }
+};
+function showInstallBar(show) {
+  const bar = $('installBar');
+  if (!bar) return;
+  bar.classList.toggle('hidden', !show);
+  document.body.classList.toggle('hasinstall', !!show);
 }
+function refreshInstallBar() {
+  const dismissed = localStorage.getItem('saadcam.installDismissed') === '1';
+  showInstallBar(!isStandalone() && !dismissed);
+}
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installEvent = e;
+  refreshInstallBar();
+});
+window.addEventListener('appinstalled', () => {
+  installEvent = null;
+  showInstallBar(false);
+  try { localStorage.setItem('saadcam.installed', '1'); } catch (e) {}
+});
+async function doInstall() {
+  const ev = installEvent;
+  installEvent = null;
+  if (ev) {
+    try {
+      ev.prompt();
+      const res = await Promise.race([
+        ev.userChoice,
+        new Promise((r) => setTimeout(() => r(null), 1500)),
+      ]);
+      if (res && res.outcome === 'accepted') { showInstallBar(false); return; }
+      if (res && res.outcome === 'dismissed') return;
+    } catch (e) {}
+  }
+  toast('دوس على ⋮ فوق في كروم ← «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية»', 6000);
+}
+const topInstall = $('btnInstallTop');
+if (topInstall) topInstall.addEventListener('click', doInstall);
+const topInstallX = $('btnInstallX');
+if (topInstallX) topInstallX.addEventListener('click', () => {
+  try { localStorage.setItem('saadcam.installDismissed', '1'); } catch (e) {}
+  showInstallBar(false);
+});
+const settingsInstall = $('btnInstall');
+if (settingsInstall) settingsInstall.addEventListener('click', doInstall);
+refreshInstallBar();
 
 /* service worker */
 let reloadedOnce = false;
@@ -1071,6 +1107,7 @@ async function hardUpdate() {
 /* boot */
 async function boot() {
   syncUI();
+  refreshInstallBar();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     showBlocker('المتصفح مش بيدعم الكاميرا', 'افتح الرابط من كروم على الموبايل.');
     return;
