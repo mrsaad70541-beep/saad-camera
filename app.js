@@ -13,16 +13,16 @@ const LOOKS = [
   { style: 3, sm: 0.85, de: 1.5 },  // ناصع — تباين وتشبع عالي ووضوح قوي
 ];
 const DEFAULTS = {
-  facing: 'user', mode: 'video', look: 2, quality: 'max',
+  facing: 'user', mode: 'video', look: 2, quality: '1080',
   smooth: 0.55, detail: 0.45,
   frontFix: true, mirror: true, audioEnhance: true, grid: false, faceAI: true,
 };
 const state = { ...DEFAULTS };
 try {
-  const saved = JSON.parse(localStorage.getItem('saadcam.v3') || '{}');
+  const saved = JSON.parse(localStorage.getItem('saadcam.v4') || '{}');
   Object.assign(state, saved);
 } catch (e) {}
-const persist = () => { try { localStorage.setItem('saadcam.v3', JSON.stringify(state)); } catch (e) {} };
+const persist = () => { try { localStorage.setItem('saadcam.v4', JSON.stringify(state)); } catch (e) {} };
 
 /* ------------------------------------------------------------------ dom */
 const video = $('src'), canvas = $('view');
@@ -286,11 +286,11 @@ class Renderer {
 /* ------------------------------------------------------------------ auto scene analysis */
 const auto = { luma: 0.5, contrast: 0.2, noise: 0.03, skin: 0, ready: false, last: 0 };
 const autoCanvas = document.createElement('canvas');
-autoCanvas.width = 96; autoCanvas.height = 54;
+autoCanvas.width = 40; autoCanvas.height = 22;
 const autoCtx = autoCanvas.getContext('2d', { willReadFrequently: true });
 
 function analyzeScene(now) {
-  if (now - auto.last < 400 || !video.videoWidth) return;
+  if (now - auto.last < 1500 || rec || perf.tier > 0 || !video.videoWidth) return;
   auto.last = now;
   try {
     autoCtx.drawImage(video, 0, 0, autoCanvas.width, autoCanvas.height);
@@ -461,7 +461,8 @@ const hideBlocker = () => $('blocker').classList.add('hidden');
 function targetSize(vw, vh) {
   const p = PRESETS[state.quality] || PRESETS['1080'];
   let cap = p.cap;
-  if (perf.tier >= 2) cap = Math.min(cap, 720);
+  if (perf.tier >= 2) cap = Math.min(cap, 1080);
+  if (perf.tier >= 3) cap = Math.min(cap, 720);
   const long = Math.max(vw, vh), short = Math.min(vw, vh);
   if (long <= cap) return [vw, vh];
   const s = cap / long;
@@ -531,7 +532,6 @@ async function openCamera() {
   await buildAudio(s);
   startLoop();
   maybeInitFaceAI();
-  prepImageCapture();
   return true;
 }
 
@@ -776,59 +776,45 @@ function estimateShift(a, b) {
   const s = a.width / A.w;
   return { x: Math.round(best.x * s), y: Math.round(best.y * s) };
 }
-async function burstStills(n, maxSide) {
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    let bmp = null;
-    try { const blob = await imageCapture.takePhoto(); bmp = await createImageBitmap(blob); }
-    catch (e) { break; }
-    const s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
-    const w = Math.round(bmp.width * s), h = Math.round(bmp.height * s);
-    const c = document.createElement('canvas'); c.width = w; c.height = h;
-    c.getContext('2d').drawImage(bmp, 0, 0, w, h);
-    out.push(await createImageBitmap(c));
-  }
-  return out;
-}
+let photoRenderer = null, photoCanvas = null;
 async function capturePhoto() {
   vibrate(15);
   const P = { ...params(), photo: true, low: false };
-  const MAXSIDE = 2560;
-  let frames = [];
-  if (!imageCapture) await prepImageCapture();
-  if (imageCapture && imageCapture.takePhoto) {
-    toast('ثبّت لحظة… بجمع ٣ لقطات عشان أنقّي الصورة', 1800);
-    frames = await burstStills(3, MAXSIDE);
+  let bmp = null;
+  if (window.ImageCapture && track) {
+    try {
+      if (!imageCapture) imageCapture = new ImageCapture(track);
+      const caps = await imageCapture.getPhotoCapabilities().catch(() => null);
+      if (caps && caps.imageWidth && caps.imageWidth.max) {
+        await imageCapture.setOptions({ imageWidth: caps.imageWidth.max, imageHeight: caps.imageHeight.max, redEyeReduction: 'never' });
+        info.stillMax = caps.imageWidth.max + 'x' + caps.imageHeight.max;
+      }
+      const blob = await imageCapture.takePhoto();
+      bmp = await createImageBitmap(blob);
+    } catch (e) { bmp = null; }
   }
-  if (!frames.length) {
+  if (!bmp) {
     const w = info.w, h = info.h;
     const c = document.createElement('canvas'); c.width = w; c.height = h;
     c.getContext('2d').drawImage(video, 0, 0, w, h);
-    frames = [await createImageBitmap(c)];
+    bmp = await createImageBitmap(c);
   }
-  const base = frames[0];
-  const targetAspect = (info.outW && info.outH) ? info.outW / info.outH : base.width / base.height;
-  let cw = base.width, ch = base.height;
-  if (base.width / base.height > targetAspect) cw = Math.round(base.height * targetAspect);
-  else ch = Math.round(base.width / targetAspect);
-  const cx0 = Math.round((base.width - cw) / 2), cy0 = Math.round((base.height - ch) / 2);
-
-  const acc = document.createElement('canvas'); acc.width = cw; acc.height = ch;
-  const actx = acc.getContext('2d');
-  actx.globalCompositeOperation = 'lighter';
-  actx.globalAlpha = 1 / frames.length;
-  for (let i = 0; i < frames.length; i++) {
-    let dx = 0, dy = 0;
-    if (i > 0) { const s = estimateShift(base, frames[i]); dx = s.x; dy = s.y; }
-    actx.drawImage(frames[i], cx0 - dx, cy0 - dy, cw, ch, 0, 0, cw, ch);
-  }
-  const stacked = await createImageBitmap(acc);
-
-  const out = document.createElement('canvas'); out.width = cw; out.height = ch;
-  const r = new Renderer(out);
-  r.render(stacked, cw, ch, P, cw, ch);
-  const blob = await new Promise((res) => out.toBlob(res, 'image/jpeg', 0.96));
-  info.lastStill = cw + 'x' + ch + ' frames=' + frames.length;
+  const srcW = bmp.width, srcH = bmp.height;
+  const targetAspect = (info.outW && info.outH) ? info.outW / info.outH : srcW / srcH;
+  let cw = srcW, ch = srcH;
+  if (srcW / srcH > targetAspect) cw = Math.round(srcH * targetAspect);
+  else ch = Math.round(srcW / targetAspect);
+  const cx0 = Math.round((srcW - cw) / 2), cy0 = Math.round((srcH - ch) / 2);
+  const cropC = document.createElement('canvas'); cropC.width = cw; cropC.height = ch;
+  cropC.getContext('2d').drawImage(bmp, cx0, cy0, cw, ch, 0, 0, cw, ch);
+  const cropped = await createImageBitmap(cropC);
+  const maxSide = 2560;
+  let ow = cw, oh = ch;
+  if (Math.max(cw, ch) > maxSide) { const s = maxSide / Math.max(cw, ch); ow = Math.round(cw * s); oh = Math.round(ch * s); }
+  if (!photoRenderer) { photoCanvas = document.createElement('canvas'); photoRenderer = new Renderer(photoCanvas); }
+  photoRenderer.render(cropped, cw, ch, P, ow, oh);
+  const blob = await new Promise((res) => photoCanvas.toBlob(res, 'image/jpeg', 0.96));
+  info.lastStill = ow + 'x' + oh;
   showResult(blob, 'photo');
 }
 
@@ -1026,8 +1012,8 @@ if (installBtn) installBtn.addEventListener('click', async () => {
 });
 
 /* first run */
-if (!localStorage.getItem('saadcam.seen3')) {
-  setTimeout(() => { toast('دوس الزرار وخلاص — كل حاجة بتتظبط لوحدها', 4000); localStorage.setItem('saadcam.seen3', '1'); }, 1600);
+if (!localStorage.getItem('saadcam.seen4')) {
+  setTimeout(() => { toast('دوس الزرار وخلاص — كل حاجة بتتظبط لوحدها', 4000); localStorage.setItem('saadcam.seen4', '1'); }, 1600);
 }
 
 /* service worker */
