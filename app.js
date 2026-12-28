@@ -358,7 +358,7 @@ function maybeInitFaceAI() {
   const c = navigator.connection || {};
   if (c.saveData) return;
   if (c.type === 'cellular') { faceDeferred = true; return; }
-  setTimeout(() => initFaceAI(), 1200);
+  setTimeout(() => initFaceAI(), 6000);
 }
 function trackFace(now) {
   if (!face.ready || face.busy) return;
