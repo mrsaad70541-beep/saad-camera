@@ -1,17 +1,10 @@
-const CACHE = 'saadcam-v6';
-const SHELL = [
-  './', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
-  'icon-192.png', 'icon-512.png',
-];
-const BIG = [
-  'vision_bundle.mjs', 'vision_wasm_internal.js',
-  'vision_wasm_internal.wasm', 'face_landmarker.task',
-];
+const CACHE = 'saadcam-v7';
+const CORE = ['index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
     const c = await caches.open(CACHE);
-    await c.addAll(SHELL).catch(() => {});
+    await c.addAll(CORE).catch(() => {});
     self.skipWaiting();
   })());
 });
@@ -20,9 +13,12 @@ self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
     const keys = await caches.keys();
     await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
-    self.clients.claim();
+    await self.clients.claim();
   })());
 });
+
+const isBig = (u) => /\.(wasm|task)$/.test(u) || /vision_bundle|vision_wasm/.test(u);
+const isShell = (u) => /\.(html|js|css|webmanifest)$/.test(u) || u.endsWith('/');
 
 self.addEventListener('fetch', (e) => {
   const req = e.request;
@@ -30,8 +26,8 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
 
-  // big model files: cache-first, fill on first use
-  if (/\.(wasm|task)$|vision_bundle|vision_wasm/.test(url.pathname)) {
+  // big model files never change: cache-first, fill once
+  if (isBig(url.pathname)) {
     e.respondWith((async () => {
       const c = await caches.open(CACHE);
       const hit = await c.match(req);
@@ -43,14 +39,28 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // app shell: stale-while-revalidate
+  // app code: network first, so a new build always wins; cache only as a fallback
+  if (req.mode === 'navigate' || isShell(url.pathname)) {
+    e.respondWith((async () => {
+      const c = await caches.open(CACHE);
+      try {
+        const res = await fetch(req, { cache: 'no-store' });
+        if (res && res.ok) c.put(req, res.clone());
+        return res;
+      } catch (err) {
+        const hit = await c.match(req, { ignoreSearch: true });
+        return hit || new Response('offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });
+      }
+    })());
+    return;
+  }
+
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
-    const hit = await c.match(req, { ignoreSearch: true });
-    const net = fetch(req).then((res) => {
-      if (res.ok) c.put(req, res.clone());
-      return res;
-    }).catch(() => null);
-    return hit || (await net) || new Response('offline', { status: 503 });
+    const hit = await c.match(req);
+    if (hit) return hit;
+    const res = await fetch(req);
+    if (res.ok) c.put(req, res.clone());
+    return res;
   })());
 });

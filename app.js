@@ -657,6 +657,7 @@ function updateCapsText() {
   if (info.maxW) lines.push('أقصى حاجة الكاميرا بتقول عليها: ' + info.maxW + '×' + info.maxH + (info.maxFps ? ' @ ' + info.maxFps + ' إطار' : ''));
   if (info.zoom) lines.push('زووم: ' + info.zoom.min.toFixed(1) + '× → ' + info.zoom.max.toFixed(1) + '×');
   lines.push('تتبع الوجه: ' + (face.ready ? 'شغال' : face.failed ? 'مش متاح (التنعيم شغال برضه)' : 'بيجهز…'));
+  lines.push('إصدار التطبيق: 7');
   lines.push('وضع الأداء: ' + (perf.tier === 0 ? 'كامل' : perf.tier === 1 ? 'مخفف' : 'مخفف + دقة أقل'));
   lines.push('المتصفح بيدي أقصى حاجة الكاميرا بتوفرها له — 8K وHDR والتحكم اليدوي مش متاحين من المتصفح.');
   $('caps').textContent = lines.join('\n');
@@ -975,6 +976,7 @@ $('swAudio').addEventListener('change', async (e) => {
   if (rec) { toast('هيتطبق بعد التسجيل ده'); return; }
   await openCamera();
 });
+$('btnUpdate').addEventListener('click', hardUpdate);
 $('btnReset').addEventListener('click', async () => {
   Object.assign(state, DEFAULTS); perf.tier = 0; persist(); syncUI();
   sheet.classList.add('hidden');
@@ -1040,8 +1042,23 @@ if (!localStorage.getItem('saadcam.seen4')) {
 }
 
 /* service worker */
+let reloadedOnce = false;
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloadedOnce) return;
+    reloadedOnce = true;
+    location.reload();
+  });
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').then((reg) => { try { reg.update(); } catch (e) {} }).catch(() => {});
+  });
+}
+
+async function hardUpdate() {
+  toast('بحدّث التطبيق…', 1500);
+  try { const regs = await navigator.serviceWorker.getRegistrations(); await Promise.all(regs.map((r) => r.unregister())); } catch (e) {}
+  try { const keys = await caches.keys(); await Promise.all(keys.map((k) => caches.delete(k))); } catch (e) {}
+  location.reload();
 }
 
 /* boot */
