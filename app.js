@@ -162,10 +162,17 @@ void main(){
   col = clamp(col, 0.0, 1.0);
 
   if (uPhoto > 0.5) {
+    vec3 wideC = epf(uv, c, 3.2, 45.0);
+    float y0 = dot(col, LW);
+    float yw = dot(wideC, LW);
+    vec3 den = clamp(vec3(y0) + (wideC - vec3(yw)), 0.0, 1.0);
+    float lumaEdge = abs(dot(c, LW) - dot(texture(uTex, uv + vec2(uTexel.x, 0.0)).rgb, LW));
+    float flatArea = 1.0 - smoothstep(0.015, 0.09, lumaEdge);
+    col = mix(col, den, mix(0.55, 0.92, flatArea));
     vec3 big = epf(uv, c, 5.5, 22.0);
-    col += (col - big) * 0.32;
-    vec3 tiny = epf(uv, c, 0.7, 18.0);
-    col += (c - tiny) * 0.30;
+    col += (col - big) * 0.26;
+    vec3 tiny = epf(uv, c, 0.7, 20.0);
+    col += (c - tiny) * 0.24;
     float lh = dot(col, LW);
     col = col / (1.0 + max(0.0, lh - 0.78) * 1.9);
     col = clamp(col, 0.0, 1.0);
@@ -198,8 +205,8 @@ void main(){
   } else if (uStyle > 2.5) {
     col = mix(col, smoothstep(-0.04, 1.04, col), 0.40);
     float l = dot(col, LW);
-    col = mix(vec3(l), col, 1.28);
-    col = mix(col, col * col * (3.0 - 2.0 * col), 0.12);
+    col = mix(vec3(l), col, 1.16);
+    col = mix(col, col * col * (3.0 - 2.0 * col), 0.08);
     float sk = skinMask(col);
     col = mix(col, mix(col, vec3(dot(col, LW)), 0.26), sk * 0.7);
     col = col * 1.02;
